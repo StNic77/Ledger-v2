@@ -1,0 +1,14 @@
+{
+  "name": "Ledger",
+  "short_name": "Ledger",
+  "description": "Commitments-first running balance",
+  "start_url": ".",
+  "scope": ".",
+  "display": "standalone",
+  "background_color": "#0d1b16",
+  "theme_color": "#0d1b16",
+  "orientation": "portrait",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

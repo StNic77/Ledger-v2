@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#0d1b16">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="apple-touch-icon" href="icon.svg">
+<link rel="manifest" href="manifest.webmanifest">
+<title>Ledger</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app">
+  <header>
+    <div class="brand">Ledger</div>
+    <div class="period-nav">
+      <button id="prevP" aria-label="Previous month">‹</button>
+      <div class="plabel" id="pLabel">—</div>
+      <button id="nextP" aria-label="Next month">›</button>
+    </div>
+  </header>
+
+  <div class="hero">
+    <div class="eyebrow" id="heroEyebrow">Estimated bank balance</div>
+    <div class="amount" id="heroAmt">$0<span class="cents">.00</span></div>
+    <div class="hero-pills">
+      <div class="pill" id="fencedPill" style="display:none"><span class="plab">Fenced</span><span class="pval" id="fencedVal">$0</span></div>
+      <div class="pill" id="ccPill"><span class="plab">Credit card</span><span class="pval" id="ccVal">$0</span></div>
+    </div>
+    <div class="reconcile-banner" id="reconcileBanner" style="display:none">
+      <span id="reconcileText">Time for your weekly check-in</span>
+      <button id="reconcileGo">Reconcile</button>
+    </div>
+  </div>
+
+  <div class="scroll" id="scroll"></div>
+
+  <div class="bottombar">
+    <div class="tabs">
+      <button data-tab="spend" class="on">Spend</button>
+      <button data-tab="period">Period</button>
+      <button data-tab="runway">Runway</button>
+      <button data-tab="debt">Debt</button>
+      <button data-tab="data">Sync</button>
+    </div>
+    <button class="fab" id="fab" aria-label="Add">+</button>
+  </div>
+</div>
+
+<div class="scrim" id="scrim"></div>
+
+<!-- Runway forecast line sheet (add / edit a one-off or recurring projection line) -->
+<div class="sheet" id="rwLineSheet">
+  <div class="grip"></div>
+  <h2 id="rwLineTitle">Add a forecast line</h2>
+  <div class="hint">A planned future amount — a trip, a refund, an extra cost. This shapes only the forecast; it never touches your real balance or bills.</div>
+  <label class="fld"><span class="lab">Label</span>
+    <input id="rwLineLabel" placeholder="e.g. Italy trip"></label>
+  <div class="row2">
+    <label class="fld"><span class="lab">Direction</span>
+      <select id="rwLineSign">
+        <option value="-1">Money out (−)</option>
+        <option value="1">Money in (+)</option>
+      </select></label>
+    <label class="fld"><span class="lab">Amount</span>
+      <input id="rwLineAmt" class="util" inputmode="decimal" placeholder="0.00"></label>
+  </div>
+  <label class="fld varies-row">
+    <input type="checkbox" id="rwLineRecur"> <span>Repeat every period from here forward</span></label>
+  <label class="fld" id="rwLineScopeWrap" style="display:none"><span class="lab">Apply this change to</span>
+    <select id="rwLineScope">
+      <option value="one">Just this period</option>
+      <option value="all">Every period (the whole series)</option>
+    </select></label>
+  <button class="btn-primary" id="rwLineSave">Save line</button>
+  <button class="btn-ghost" id="rwLineDelete" style="display:none">Delete this line</button>
+</div>
+
+<!-- Runway per-block pay override sheet -->
+<div class="sheet" id="rwPaySheet">
+  <div class="grip"></div>
+  <h2>Set expected pay</h2>
+  <div class="hint" id="rwPayHint">Set the paycheck amount for this period. Forecast only.</div>
+  <label class="fld"><span class="lab">Pay amount <em>(blank = back to the auto estimate)</em></span>
+    <input id="rwPayAmt" class="util" inputmode="decimal" placeholder="0.00"></label>
+  <label class="fld varies-row">
+    <input type="checkbox" id="rwPayRecur"> <span>Apply to this period and every one after</span></label>
+  <button class="btn-primary" id="rwPaySave">Save</button>
+</div>
+
+<!-- Bill confirm choice sheet (3-way: already paid / pay now / skip) -->
+<div class="sheet" id="billConfirmSheet">
+  <div class="grip"></div>
+  <h2 id="bcTitle">Bill due</h2>
+  <div class="hint" id="bcHint">How do you want to handle this bill?</div>
+  <button class="btn-primary" id="bcAlreadyPaid">Already paid — no balance change</button>
+  <div class="hint" style="margin-top:-8px;margin-bottom:14px">Records it for history &amp; analytics. Use when the money already left your account (e.g. paid from the last paycheck). Your real balance already reflects it.</div>
+  <button class="btn-primary" id="bcPayNow">Pay now — take it off my balance</button>
+  <div class="hint" style="margin-top:-8px;margin-bottom:14px">Subtracts it from your balance now. Use when the money is still in the account and you're paying it today.</div>
+  <button class="btn-ghost" id="bcSkip">Skip — not due this time</button>
+</div>
+
+<!-- Number pad sheet -->
+<div class="sheet padsheet" id="padSheet">
+  <div class="grip"></div>
+  <div class="pad-head">
+    <div class="pad-cat" id="padCat">Spending</div>
+    <div class="pad-amt" id="padAmt">$0.00</div>
+  </div>
+  <div class="pad-method" id="padMethod">
+    <button data-method="debit" class="on" id="padDebit">Debit</button>
+    <button data-method="credit" id="padCredit">Credit</button>
+  </div>
+  <div class="pad-date-row">
+    <button id="padDateBtn" class="pad-date">Today</button>
+    <input type="date" id="padDate" class="pad-date-input">
+  </div>
+  <div class="pad-warn" id="padWarn"></div>
+  <div class="keypad">
+    <button data-k="1">1</button><button data-k="2">2</button><button data-k="3">3</button>
+    <button data-k="4">4</button><button data-k="5">5</button><button data-k="6">6</button>
+    <button data-k="7">7</button><button data-k="8">8</button><button data-k="9">9</button>
+    <button data-k="00">00</button><button data-k="0">0</button><button data-k="back" class="kback">⌫</button>
+  </div>
+  <button class="btn-primary" id="padSave">Log it</button>
+</div>
+
+<!-- Income sheet -->
+<div class="sheet" id="incSheet">
+  <div class="grip"></div>
+  <h2 id="incTitle">Add income</h2>
+  <div class="hint">A paycheck or other money in.</div>
+  <label class="fld"><span class="lab">Amount</span>
+    <input id="incAmt" class="util" inputmode="decimal" placeholder="0.00"></label>
+  <label class="fld"><span class="lab">Source</span>
+    <input id="incDesc" placeholder="Paycheck"></label>
+  <label class="fld"><span class="lab">Date</span>
+    <input id="incDate" class="util" type="date"></label>
+  <button class="btn-primary" id="incSave">Add income</button>
+  <button class="btn-ghost" id="incDelete" style="display:none">Delete this income</button>
+</div>
+
+<!-- Bill sheet -->
+<div class="sheet" id="billSheet">
+  <div class="grip"></div>
+  <h2 id="billTitle">New bill</h2>
+  <div class="hint">A recurring cost. You confirm it each time it's due.</div>
+  <label class="fld"><span class="lab">Name</span>
+    <input id="blName" placeholder="e.g. Rent"></label>
+  <div class="row2">
+    <label class="fld"><span class="lab">Amount</span>
+      <input id="blAmt" class="util" inputmode="decimal" placeholder="0.00"></label>
+    <label class="fld"><span class="lab">Cadence</span>
+      <select id="blCadence">
+        <option value="monthly">Monthly</option>
+        <option value="semimonthly">Twice a month</option>
+        <option value="everyN">Every N months</option>
+      </select></label>
+  </div>
+  <div class="row2">
+    <label class="fld" id="blEveryWrap" style="display:none"><span class="lab">Every how many months</span>
+      <input id="blEvery" class="util" inputmode="numeric" placeholder="2"></label>
+    <label class="fld"><span class="lab">Due day(s)</span>
+      <input id="blDays" class="util" placeholder="e.g. 1  or  15, 30"></label>
+  </div>
+  <label class="fld varies-row">
+    <input type="checkbox" id="blVaries"> <span>Amount varies — ask me each time</span></label>
+  <button class="btn-primary" id="blSave">Save bill</button>
+  <button class="btn-ghost" id="blDelete" style="display:none">Delete this bill</button>
+</div>
+
+<!-- Debt sheet -->
+<div class="sheet" id="debtSheet">
+  <div class="grip"></div>
+  <h2 id="debtTitle">New debt</h2>
+  <div class="hint">Line of credit or card — balance and rate.</div>
+  <label class="fld"><span class="lab">Name</span>
+    <input id="dbName" placeholder="e.g. Line of credit"></label>
+  <div class="row2">
+    <label class="fld"><span class="lab">Current balance</span>
+      <input id="dbBal" class="util" inputmode="decimal" placeholder="0.00"></label>
+    <label class="fld"><span class="lab" id="dbRateLabel">Interest rate %</span>
+      <input id="dbRate" class="util" inputmode="decimal" placeholder="9.95"></label>
+  </div>
+  <label class="fld"><span class="lab">Planned payment per pay period <em>(optional — drives the payoff estimate below &amp; the Runway line)</em></span>
+    <input id="dbPlanned" class="util" inputmode="decimal" placeholder="0.00"></label>
+  <label class="fld"><span class="lab">CSV match <em>(optional — text/pattern in your statement that identifies a payment to this, e.g. a partial account number)</em></span>
+    <input id="dbMatch" placeholder="e.g. last 4 digits of the account"></label>
+  <label class="fld credit-flag-row">
+    <input type="checkbox" id="dbIsCard"> <span>This is my credit card (credit spending lands here)</span></label>
+  <button class="btn-primary" id="dbSave">Save debt</button>
+  <button class="btn-ghost" id="dbDelete" style="display:none">Delete this debt</button>
+</div>
+
+<!-- Balance diagnostic sheet -->
+<div class="sheet" id="balInfoSheet">
+  <div class="grip"></div>
+  <h2>Where your balance comes from</h2>
+  <div class="hint">Your opening and balance are built from these. If the total looks wrong, the anchor is off — fix a stray entry below, or re-anchor to your real balance.</div>
+  <div id="balInfoBody" style="max-height:54vh;overflow-y:auto;margin-bottom:14px"></div>
+  <button class="btn-primary" id="balReanchor">Re-anchor to my real balance</button>
+  <button class="btn-ghost" id="balSetOrigin" style="margin-top:8px">Set a new origin (date + balance, clears history before it)</button>
+</div>
+
+<!-- Edit spend sheet (Phase 4 — amount/date/description/method after the fact) -->
+<div class="sheet" id="editSpendSheet">
+  <div class="grip"></div>
+  <h2>Edit spend</h2>
+  <div class="hint">Change the amount, date, description, or method. The tag stays as-is — use the category tap for that.</div>
+  <label class="fld"><span class="lab">Amount</span>
+    <input id="esAmt" class="util" inputmode="decimal" placeholder="0.00"></label>
+  <label class="fld"><span class="lab">Description</span>
+    <input id="esDesc" placeholder="Spending"></label>
+  <label class="fld"><span class="lab">Date</span>
+    <input id="esDate" class="util" type="date"></label>
+  <div class="pad-method" id="esMethodRow">
+    <button data-method="debit" id="esDebit">Debit</button>
+    <button data-method="credit" id="esCredit">Credit</button>
+  </div>
+  <button class="btn-primary" id="esSave" style="margin-top:14px">Save changes</button>
+  <button class="btn-ghost" id="esDelete">Delete this spend</button>
+</div>
+
+<!-- Tag picker sheet -->
+<div class="sheet" id="tagSheet">
+  <div class="grip"></div>
+  <h2>Set category</h2>
+  <div class="hint" id="tagPickerDesc">Spending</div>
+  <div class="tag-grid" id="tagPickerGrid"></div>
+</div>
+
+<!-- Set-aside (fence) sheet -->
+<div class="sheet" id="asideSheet">
+  <div class="grip"></div>
+  <h2 id="asTitle">New set-aside</h2>
+  <div class="hint">A fixed amount you fence out of spendable each pay (e.g. money moved to a savings account). It comes off your available balance.</div>
+  <label class="fld"><span class="lab">Name</span>
+    <input id="asName" placeholder="e.g. Rent set-aside"></label>
+  <label class="fld"><span class="lab">Amount per pay</span>
+    <input id="asAmt" class="util" inputmode="decimal" placeholder="0.00"></label>
+  <label class="fld"><span class="lab">Covers which bill? <em>(optional — links the fence to a bill)</em></span>
+    <select id="asBill"><option value="">Not linked — just fence the money</option></select></label>
+  <button class="btn-primary" id="asSave">Save set-aside</button>
+  <button class="btn-ghost" id="asDelete" style="display:none">Delete this set-aside</button>
+</div>
+
+<!-- Payment sheet -->
+<div class="sheet" id="paySheet">
+  <div class="grip"></div>
+  <h2>Make a payment</h2>
+  <div class="hint" id="payHint">Reduces the balance and comes off your bank balance.</div>
+  <label class="fld"><span class="lab">Amount</span>
+    <input id="payAmt" class="util" inputmode="decimal" placeholder="0.00"></label>
+  <label class="fld"><span class="lab">Date</span>
+    <input id="payDate" class="util" type="date"></label>
+  <button class="btn-primary" id="paySave">Record payment</button>
+</div>
+
+<!-- Reconcile sheet -->
+<div class="sheet" id="reconSheet">
+  <div class="grip"></div>
+  <h2>Weekly check-in</h2>
+  <div class="hint">Open your BMO app and enter the real balances. I'll show you any gap.</div>
+  <label class="fld"><span class="lab">Actual chequing balance</span>
+    <input id="rcBank" class="util" inputmode="decimal" placeholder="0.00"></label>
+  <label class="fld"><span class="lab">Actual credit card balance <em>(optional)</em></span>
+    <input id="rcCard" class="util" inputmode="decimal" placeholder="0.00"></label>
+  <div class="recon-result" id="rcResult" style="display:none"></div>
+  <button class="btn-primary" id="rcCheck">Compare</button>
+  <button class="btn-ghost" id="rcAccept" style="display:none">Adjust to actual &amp; log the gap</button>
+</div>
+
+<!-- CSV review sheet -->
+<div class="sheet" id="csvSheet">
+  <div class="grip"></div>
+  <h2>Review &amp; import</h2>
+  <div class="hint" id="csvCount">0 new transactions</div>
+  <div class="hint" style="margin-top:-12px">Tap the circle to include/exclude. Tap a row to change its category.</div>
+  <div id="csvBody" style="max-height:50vh;overflow-y:auto;margin-bottom:14px"></div>
+  <button class="btn-primary" id="csvApply">Import selected</button>
+  <button class="btn-ghost" id="csvCancel">Cancel</button>
+</div>
+
+<!-- Detect recurring bills sheet -->
+<div class="sheet" id="detectSheet">
+  <div class="grip"></div>
+  <h2>Recurring bills found</h2>
+  <div class="hint" id="detectCount">0 bills to add</div>
+  <div class="hint" style="margin-top:-12px">These look like regular bills based on your statement. Tap the circle to accept or skip each. A dot means it's already a bill.</div>
+  <div id="detectBody" style="max-height:50vh;overflow-y:auto;margin-bottom:14px"></div>
+  <button class="btn-primary" id="detectApply">Add accepted bills</button>
+  <button class="btn-ghost" id="detectCancel">Cancel</button>
+</div>
+
+<!-- First-run starting balance sheet -->
+<div class="sheet" id="startSheet">
+  <div class="grip"></div>
+  <h2>Set your starting balance</h2>
+  <div class="hint">Open BMO and enter what's in chequing right now. Everything runs forward from here.</div>
+  <label class="fld"><span class="lab">Current chequing balance</span>
+    <input id="stBank" class="util" inputmode="decimal" placeholder="0.00"></label>
+  <button class="btn-primary" id="stSave">Start tracking</button>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script src="core.js"></script>
+<script src="calendar.js"></script>
+<script src="spend.js"></script>
+<script src="period.js"></script>
+<script src="runway.js"></script>
+<script src="debt.js"></script>
+<script src="analytics.js"></script>
+<script src="sync.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
