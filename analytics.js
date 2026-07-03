@@ -39,12 +39,20 @@ function inAnRange(ds){const r=curAnRange();return ds>=r.s&&ds<=r.e;}
 
 // --- Pure data cuts over the active window ---
 function anSpend(){return state.spend.filter(x=>inAnRange(x.date));}           // debit+credit, ALL tags incl. transfer
-// True discretionary spend — excludes CSV transfers-out (tag:'transfer'). These
-// are real chequing outflows (money moved to your own savings/accounts) but
-// they are NOT a spending leak category, so they don't belong in Discretionary
-// totals, category slices, top-merchants, or biggest-expenses — same reasoning
-// Period tab already applies (period.js splits transfers out of "Spent so far").
+// Discretionary spend = everything logged on Spend minus CSV transfers-out
+// (tag:'transfer' — money moved to your own savings, not spent). This is the
+// raw pool; the main donut and its charts use the CASH-ONLY subset below, and
+// the credit donut uses the credit subset. Keeping this pool lets the per-debt
+// "charged to card" section still see all credit spend.
 function anDiscSpend(){return anSpend().filter(x=>x.tag!=='transfer');}
+// CASH discretionary spend — debit only. This is money that actually LEFT your
+// chequing account. The main "Where it goes" donut is built from this, because
+// mixing in credit charges (money owed, not yet gone) makes the total mean two
+// different things at once. Credit gets its own donut.
+function anCashSpend(){return anDiscSpend().filter(x=>x.method!=='credit');}
+// CREDIT discretionary spend — credit-method only. Money charged to the card:
+// a debt you're building, not cash out. Shown in its own dedicated donut.
+function anCreditSpend(){return anDiscSpend().filter(x=>x.method==='credit');}
 // confirmed bills (skip 0 "skipped"; skip fence-transfer ticks here — a fence
 // tick is a separate real outflow, counted on its own in the All-spend
 // denominator below rather than folded into "bills" so its label stays honest.)
@@ -54,8 +62,8 @@ function anBills(){return state.applied.filter(x=>inAnRange(x.date)&&x.amt>0&&!x
 function anFenceOutflow(){return state.applied.filter(x=>inAnRange(x.date)&&x.amt>0&&x.fenceId).reduce((a,x)=>a+x.amt,0);}
 function anPayments(){return state.payments.filter(x=>inAnRange(x.date));}
 function anDenomTotal(){
-  const disc=anDiscSpend().reduce((a,x)=>a+x.amt,0);
-  if(anMode==='disc')return Math.round(disc*100)/100;
+  const cash=anCashSpend().reduce((a,x)=>a+x.amt,0);
+  if(anMode==='disc')return Math.round(cash*100)/100;
   // All-spend: every real dollar SPENT — discretionary spend, bills, debt
   // payments, and fence/set-aside transfers. Each has its own drawn slice, so
   // the denominator and the donut agree exactly (no blank arc). CSV
@@ -65,18 +73,18 @@ function anDenomTotal(){
   const bills=anBills().reduce((a,x)=>a+x.amt,0);
   const pays=anPayments().reduce((a,x)=>a+x.amt,0);
   const fences=anFenceOutflow();
-  return Math.round((disc+bills+pays+fences)*100)/100;
+  return Math.round((cash+bills+pays+fences)*100)/100;
 }
-// Category slices. In DISCRETIONARY mode: one slice per spend tag (coffee,
-// dining, …). In ALL-SPEND mode: those discretionary tags PLUS each committed
-// outflow as its own slice — every bill by name (Rent, a loan, …), each
-// debt's payments, and each set-aside/fence — so the donut shows every real
-// dollar that left the account (transfers-out excluded per request: they're
-// money moved to your own savings, not spent). A slice carries a `kind` so the
+// Category slices for the MAIN (cash) donut. In DISCRETIONARY mode: one slice
+// per CASH spend tag (debit coffee, dining, …). In ALL-SPEND mode: those cash
+// tags PLUS each committed outflow as its own slice — every bill by name, each
+// debt's payments, and each set-aside/fence — every real dollar that LEFT the
+// account. Credit charges are NOT here (they have their own donut); transfers-
+// out are excluded (money to own savings). A slice carries a `kind` so the
 // merchant drill-in only fires for real discretionary categories.
 function anCategorySlices(){
   const by={};
-  for(const x of anDiscSpend()){const t=x.tag||'untagged';by[t]=(by[t]||{amt:0,kind:'spend'});by[t].amt+=x.amt;}
+  for(const x of anCashSpend()){const t=x.tag||'untagged';by[t]=(by[t]||{amt:0,kind:'spend'});by[t].amt+=x.amt;}
   if(anMode==='all'){
     // Bills — grouped by name so recurring rent across the window is one wedge.
     for(const x of anBills()){const t=x.name||'Bill';by[t]=(by[t]||{amt:0,kind:'bill'});by[t].amt+=x.amt;}
@@ -92,6 +100,15 @@ function anCategorySlices(){
     }
   }
   return Object.entries(by).map(([tag,v])=>({tag,amt:Math.round(v.amt*100)/100,kind:v.kind}))
+    .sort((a,b)=>b.amt-a.amt);
+}
+// Credit-donut slices: one slice per category of CREDIT-method spend. Always
+// category-based (credit charges are discretionary by nature — you don't pay
+// bills on the card in this model), independent of the disc/all toggle.
+function anCreditSlices(){
+  const by={};
+  for(const x of anCreditSpend()){const t=x.tag||'untagged';by[t]=(by[t]||0)+x.amt;}
+  return Object.entries(by).map(([tag,amt])=>({tag,amt:Math.round(amt*100)/100,kind:'spend'}))
     .sort((a,b)=>b.amt-a.amt);
 }
 // Only discretionary-spend slices support the merchant drill-in (bills/debt/
@@ -155,7 +172,7 @@ function viewAnalytics(){
   const r=curAnRange();
   const slices=anCategorySlices();
   const total=anDenomTotal();
-  const spendTotal=anDiscSpend().reduce((a,x)=>a+x.amt,0);
+  const spendTotal=anCashSpend().reduce((a,x)=>a+x.amt,0);
 
   let h='';
   // --- Header: back to Runway + title ---
@@ -179,9 +196,9 @@ function viewAnalytics(){
   // ============ THE DASHBOARD GRID ============
   h+=`<div class="an-grid">`;
 
-  // --- 1. Leak pie (centerpiece) ---
+  // --- 1. Leak pie (centerpiece) — CASH ONLY (money that left your account) ---
   h+=`<div class="an-card an-pie-card">`;
-  h+=`<div class="an-card-head"><span class="an-h">Where it goes</span>
+  h+=`<div class="an-card-head"><span class="an-h">Where cash goes</span>
     <div class="an-toggle">
       <button class="${anMode==='disc'?'on':''}" data-anmode="disc">Discretionary</button>
       <button class="${anMode==='all'?'on':''}" data-anmode="all">All spend</button>
@@ -200,15 +217,15 @@ function viewAnalytics(){
   });
   h+=`</div>`;
   if(anMode==='all'){
-    h+=`<div class="an-note">% is of every real dollar out — spending, bills, debt payments, and set-aside/transfer moves.</div>`;
+    h+=`<div class="an-note">Cash only — every real dollar that <b>left your account</b>: debit spending, bills, debt payments, and set-asides. Credit charges are shown separately below; transfers to your own savings aren't counted.</div>`;
   }else{
-    h+=`<div class="an-note">% is of discretionary spending only — the money you actually steer. This is where a leak reads at full size.</div>`;
+    h+=`<div class="an-note">Cash only — discretionary <b>debit</b> spending, the money you actually steer. Credit charges have their own chart below.</div>`;
   }
   // --- drill-in: itemization within the pinned slice ---
   if(anSlice){
     if(anSliceIsDrillable(anSlice)){
       // Discretionary category → merchant breakdown.
-      const within=anDiscSpend().filter(x=>(x.tag||'untagged')===anSlice);
+      const within=anCashSpend().filter(x=>(x.tag||'untagged')===anSlice);
       const byM={};
       for(const x of within){const m=csvMerchant(x.desc)||x.desc||'(no name)';byM[m]=byM[m]||{amt:0,n:0,cr:0};byM[m].amt+=x.amt;byM[m].n++;if(x.method==='credit')byM[m].cr++;}
       const ms=Object.entries(byM).map(([m,v])=>({m,...v})).sort((a,b)=>b.amt-a.amt);
@@ -241,6 +258,9 @@ function viewAnalytics(){
   }
   h+=`</div>`; // /an-pie-card
 
+  // --- 1.5 Credit spend donut (separate from cash — money OWED, not gone) ---
+  h+=anCreditDonutCard();
+
   // --- 2. Bills vs discretionary (stacked bar) ---
   const billsTot=anBills().reduce((a,x)=>a+x.amt,0);
   const paysTot=anPayments().reduce((a,x)=>a+x.amt,0);
@@ -271,7 +291,7 @@ function viewAnalytics(){
   h+=`<div class="an-card">`;
   h+=`<div class="an-card-head"><span class="an-h">Top merchants</span></div>`;
   const byMer={};
-  for(const x of anDiscSpend()){const m=csvMerchant(x.desc)||x.desc||'(no name)';byMer[m]=byMer[m]||{amt:0,n:0,cr:0};byMer[m].amt+=x.amt;byMer[m].n++;if(x.method==='credit')byMer[m].cr++;}
+  for(const x of anCashSpend()){const m=csvMerchant(x.desc)||x.desc||'(no name)';byMer[m]=byMer[m]||{amt:0,n:0,cr:0};byMer[m].amt+=x.amt;byMer[m].n++;if(x.method==='credit')byMer[m].cr++;}
   const mers=Object.entries(byMer).map(([m,v])=>({m,...v})).sort((a,b)=>b.amt-a.amt).slice(0,10);
   if(mers.length){
     const mx=mers[0].amt;
@@ -288,7 +308,7 @@ function viewAnalytics(){
   // --- 5. Biggest single expenses ---
   h+=`<div class="an-card">`;
   h+=`<div class="an-card-head"><span class="an-h">Biggest single expenses</span></div>`;
-  const big=[...anDiscSpend()].sort((a,b)=>b.amt-a.amt).slice(0,8);
+  const big=[...anCashSpend()].sort((a,b)=>b.amt-a.amt).slice(0,8);
   if(big.length){
     h+=`<div class="an-note" style="margin:-2px 0 8px">Tap any expense to set or change its category.</div>`;
     for(const x of big){
@@ -308,6 +328,60 @@ function viewAnalytics(){
   return `<div class="analytics">${h}</div>`;
 }
 
+/* ---------- Credit spend donut (top-level, separate from cash) ----------
+   Credit charges are money OWED (a growing card balance), not cash that left —
+   so they get their own donut, deliberately kept apart from the cash "Where
+   cash goes" chart. Category slices only (credit spend is discretionary by
+   nature in this model). Non-interactive (no pin/drill) to keep it decoupled
+   from the cash donut's shared anSlice selection. */
+function anCreditDonutCard(){
+  const slices=anCreditSlices();
+  const total=Math.round(slices.reduce((a,s)=>a+s.amt,0)*100)/100;
+  let h=`<div class="an-card an-pie-card">`;
+  h+=`<div class="an-card-head"><span class="an-h">Credit spend</span>
+    <span class="tagpill">on the card</span></div>`;
+  if(!slices.length){
+    h+=`<div class="an-note">Nothing charged to credit in this window. Credit purchases you log show up here, kept separate from your cash spending.</div>`;
+    h+=`</div>`;
+    return h;
+  }
+  h+=`<div class="an-pie-wrap">${anCreditDonut(slices,total)}</div>`;
+  h+=`<div class="an-legend">`;
+  slices.forEach((s,i)=>{
+    const pct=total>0?Math.round(s.amt/total*100):0;
+    h+=`<div class="an-leg" style="cursor:default">
+      <span class="an-swatch" style="background:${anColor(i)}"></span>
+      <span class="an-leg-name">${esc(s.tag)}</span>
+      <span class="an-leg-amt">${money0(s.amt)}</span>
+      <span class="an-leg-pct">${pct}%</span></div>`;
+  });
+  h+=`</div>`;
+  h+=`<div class="an-note">Money charged to the card this window — a debt you're building, not cash that's left. It hits your bank only when you pay the card. Total credit spend: <b>${money(total)}</b>.</div>`;
+  h+=`</div>`;
+  return h;
+}
+// A simplified, non-interactive donut for credit (no slice pinning).
+function anCreditDonut(slices,total){
+  const R=80,r=48,cx=100,cy=100,C=2*Math.PI*R;
+  if(!slices.length||total<=0){
+    return `<svg viewBox="0 0 200 200" class="donut"><circle cx="${cx}" cy="${cy}" r="${R}" fill="none" stroke="var(--line)" stroke-width="${R-r}"/>
+      <text x="100" y="104" text-anchor="middle" class="donut-mid">no credit</text></svg>`;
+  }
+  let off=0,arcs='';
+  slices.forEach((s,i)=>{
+    const len=(s.amt/total)*C;
+    arcs+=`<circle cx="${cx}" cy="${cy}" r="${R}" fill="none"
+      stroke="${anColor(i)}" stroke-width="${R-r}"
+      stroke-dasharray="${len} ${C-len}" stroke-dashoffset="${-off}"
+      transform="rotate(-90 ${cx} ${cy})"/>`;
+    off+=len;
+  });
+  return `<svg viewBox="0 0 200 200" class="donut">${arcs}
+    <text x="100" y="96" text-anchor="middle" class="donut-mid">${money0(total)}</text>
+    <text x="100" y="116" text-anchor="middle" class="donut-sub">on credit</text></svg>`;
+}
+
+
 /* ---------- Credit card / LoC analytics (per-debt) ----------
    For each debt: (a) spending charged to the card in this window, broken down
    by category (credit-method spend[] entries; LoC has no charged-spend concept
@@ -323,23 +397,15 @@ function anDebtSection(){
     h+=`<div class="an-card-head"><span class="an-h">${esc(d.name)}${d.isCard?' <span class="tagpill">card</span>':''}</span>
       <span class="an-h" style="font-family:var(--mono);font-size:13px">${money(debtBalance(d))}</span></div>`;
 
-    // (a) Category breakdown of what's charged to the card this window.
+    // (a) A one-line summary. The category breakdown for the card now lives in
+    // the top-level "Credit spend" donut (avoids showing the same slices twice);
+    // here we keep just this card's total charged, so the section stays focused
+    // on THIS card's balance + interest story.
     if(d.isCard){
       const charged=anSpend().filter(x=>x.method==='credit');
-      const by={};
-      for(const x of charged){const t=x.tag||'untagged';by[t]=(by[t]||0)+x.amt;}
-      const cats=Object.entries(by).map(([tag,amt])=>({tag,amt:Math.round(amt*100)/100})).sort((a,b)=>b.amt-a.amt);
       const chargedTot=charged.reduce((a,x)=>a+x.amt,0);
-      if(cats.length){
-        h+=`<div class="an-note" style="margin:-2px 0 8px">Charged to this card this window · ${money(chargedTot)}</div>`;
-        h+=`<div class="leak">`;
-        const mx=cats[0].amt;
-        cats.forEach((c,i)=>{
-          h+=`<div class="lrow"><div class="lname">${esc(c.tag)}</div>
-            <div class="lbar"><i style="width:${mx?Math.max(c.amt/mx*100,3):0}%;background:${anColor(i)}"></i></div>
-            <div class="lamt">${money0(c.amt)}</div></div>`;
-        });
-        h+=`</div>`;
+      if(chargedTot>0){
+        h+=`<div class="an-note" style="margin:-2px 0 8px">Charged to this card this window · <b>${money(chargedTot)}</b> <span style="opacity:.6">(see the Credit spend chart above for the category breakdown)</span></div>`;
       }else{
         h+=`<div class="an-note">Nothing charged to this card in this window.</div>`;
       }
@@ -400,7 +466,7 @@ function anTrend(){
   const r=curAnRange();
   const start=new Date(r.s+'T12:00:00'), end=new Date(r.e+'T12:00:00');
   const days=Math.round((end-start)/86400000)+1;
-  const sp=anDiscSpend();
+  const sp=anCashSpend();
   if(!sp.length)return `<div class="an-note">No spending logged in this window.</div>`;
   let buckets=[]; // {label, amt}
   if(days<=31){

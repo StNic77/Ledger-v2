@@ -1,7 +1,7 @@
 /* Ledger service worker — bump VERSION on every release to force phones
    to drop the old cache and pull fresh files. This is the one lever that
    prevents the stale-cache problem after a git push. */
-const VERSION='54';
+const VERSION='55';
 const CACHE='ledger-v'+VERSION;
 const ASSETS=['./','index.html','styles.css','core.js','calendar.js','spend.js','period.js','runway.js','debt.js','analytics.js','sync.js','app.js','manifest.webmanifest','icon.svg'];
 
