@@ -31,7 +31,7 @@ const DB='ledgerDB',STORE='kv';
 // Sync tab reflects the actual logic you're running — not sw.js's cache version, which
 // can drift. If the stamp on screen doesn't match what you just deployed, something in
 // the split (core.js through app.js) is stale.
-const APP_BUILD='51-cash-credit-split';
+const APP_BUILD='52-cardcsv';
 let db;
 const BLANK=()=>({startBalance:null,startDate:null,income:[],spend:[],bills:[],applied:[],debts:[],payments:[],setAsides:[],runway:{forecastLines:[],payOverrides:[],defOverrides:[]},paySchedule:{type:'semimonthly-last-banking-day'},holidays:[],paydays:[],settings:{investReturn:6,lastReconcile:null,lastModified:null}});
 let state=BLANK();

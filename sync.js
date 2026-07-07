@@ -18,7 +18,7 @@ function viewData(){
   <div class="data-actions"><button class="btn-ghost" id="exportBtn">⬇ Export</button><button class="btn-ghost" id="importBtn">⬆ Import</button></div>
   <input type="file" id="importInput" accept=".json,application/json" style="display:none">
   <div class="section-label" style="margin-top:8px">BMO statement</div>
-  <button class="btn-ghost" id="csvBtn" style="margin-top:0">📄 Import BMO .csv → review &amp; categorize</button>
+  <button class="btn-ghost" id="csvBtn" style="margin-top:0">📄 Import BMO .csv (chequing or card) → review &amp; categorize</button>
   <input type="file" id="csvInput" accept=".csv,text/csv" style="display:none">
   <button class="btn-ghost" id="detectBtn" style="margin-top:8px">🔍 Detect recurring bills from .csv</button>
   <input type="file" id="detectInput" accept=".csv,text/csv" style="display:none">
@@ -163,6 +163,75 @@ function parseBMOcsv(text){
     rows.push({type,date:`${d.slice(0,4)}-${d.slice(4,6)}-${d.slice(6,8)}`,amt:parseFloat(amt),desc:desc.trim()});
   }
   return rows;
+}
+
+/* autoTag — the category a row would receive from CSV_TAG_RULES alone, with no
+   bill/debt/user-tag context. Extracted so resetAndRebuildFromCsv can ask "would
+   the auto-tagger reproduce this tag on its own?" before snapshotting a hand-set
+   tag (it only saves genuine hand-work, never a tag the rules already re-derive).
+   Returns '' when no rule matches. */
+function autoTag(desc){
+  for(const[rx,tag]of CSV_TAG_RULES)if(rx.test(desc))return tag;
+  return '';
+}
+
+/* ---------- BMO Mastercard CSV ----------
+   The credit-card export is a DIFFERENT shape from the chequing export:
+     Item #, Card #, Transaction Date, Posting Date, Transaction Amount, Description
+   Key differences the chequing parser can't handle:
+     - 6 columns, no DEBIT/CREDIT word — the sign of the amount carries it.
+     - SIGN IS INVERTED vs chequing: a POSITIVE amount is a PURCHASE (money you
+       owe), a NEGATIVE amount is a PAYMENT/credit onto the card.
+     - Two dates; we use Transaction Date (when you actually spent), not Posting.
+     - Card # wrapped in single quotes; YYYYMMDD integer dates.
+   Card rows feed ANALYTICS ONLY (method:'credit' → the credit donut). They never
+   touch the bank balance, and they never back-solve the card balance — that stays
+   your hand-set anchor, per the governing rule. */
+function looksLikeCardCsv(text){
+  // The header line is the reliable discriminator; the preamble is a secondary hint.
+  return /(^|\n)\s*Item\s*#\s*,\s*Card\s*#/i.test(text);
+}
+function parseCardCsv(text){
+  const rows=[];
+  for(let line of text.split(/\r?\n/)){
+    line=line.replace(/\r$/,'').trim();
+    if(!line)continue;
+    if(/^Following data/i.test(line))continue;         // preamble
+    if(/^Item\s*#\s*,\s*Card\s*#/i.test(line))continue; // header
+    // Item#, 'Card#', TransDate(YYYYMMDD), PostDate(YYYYMMDD), Amount, Description
+    const m=line.match(/^\s*\d+\s*,\s*'?[^',]*'?\s*,\s*(\d{8})\s*,\s*\d{8}\s*,\s*(-?[\d.]+)\s*,\s*(.*)$/);
+    if(!m)continue;
+    const[,d,amt,desc]=m;
+    const val=parseFloat(amt);
+    // Normalize to Ledger's internal convention (positive amt, type carries the
+    // direction) so the shared review sheet renders sensibly: a purchase is a
+    // 'DEBIT' (money going out on the card), a payment is a 'CREDIT' (onto the card).
+    rows.push({
+      type: val<0?'CREDIT':'DEBIT',
+      date: `${d.slice(0,4)}-${d.slice(4,6)}-${d.slice(6,8)}`,
+      amt: Math.abs(val),
+      desc: desc.trim(),
+      card: true            // flag: this row came from the card statement
+    });
+  }
+  return rows;
+}
+/* cardSuggest — classify one card row. Distinct from csvSuggest because the card's
+   money model is different: there's no "income" here, and a negative (CREDIT) row
+   is a PAYMENT onto the card, not a deposit into chequing.
+     - CREDIT (was negative): payment or refund → 'skip'. Card payments are how the
+       hand-set card balance goes down; they're not spend and would double-count
+       against the chequing side, which already records the outgoing payment. Refunds
+       are rare enough to skip in v1 rather than net (revisit if a category skews).
+     - DEBIT (purchase): credit-method spend. Still run bill/debt matchers so a
+       card-charged bill (e.g. a subscription) can carry its label, and CSV_TAG_RULES
+       for a category. method:'credit' forces it into the credit donut. */
+function cardSuggest(t){
+  const d=t.desc;
+  if(t.type==='CREDIT')return{kind:'skip',name:csvMerchant(d)||'Card payment'};
+  const billHit=matchBillByPattern(d);
+  if(billHit)return{kind:'spend',tag:autoTag(d),method:'credit',name:billHit.name};
+  return{kind:'spend',tag:autoTag(d),method:'credit',name:csvMerchant(d)};
 }
 function existingFingerprints(){
   // build a set of date|amt|source-ish keys already in state to skip re-imports
@@ -327,7 +396,12 @@ function resetAndRebuildFromCsv(file){
 function startCsvImport(file){
   const r=new FileReader();
   r.onload=()=>{
-    const rows=parseBMOcsv(r.result);
+    // Auto-detect which BMO export this is. The chequing and Mastercard exports
+    // have different column shapes and OPPOSITE sign conventions, so they need
+    // different parsers + classifiers. The card header is an unambiguous tell.
+    const isCard=looksLikeCardCsv(r.result);
+    const rows=isCard?parseCardCsv(r.result):parseBMOcsv(r.result);
+    const suggest=isCard?cardSuggest:csvSuggest;
     if(!rows.length){toast('No transactions found in that file');return;}
     // dedupe: skip rows already represented. Use a multiset so genuine same-day
     // repeats (two identical coffees) are kept — only skip as many as already exist.
@@ -360,7 +434,7 @@ function startCsvImport(file){
     }
     if(confirmed)dbSet('state',state); // metadata-only mark; no balance change
     if(!fresh.length){toast(confirmed?`Nothing new — ${confirmed} hand-logged entr${confirmed===1?'y':'ies'} confirmed by CSV`:'Nothing new — all already imported');if(confirmed)render();return;}
-    csvReview=fresh.map(t=>({t,sug:csvSuggest(t),include:true}));
+    csvReview=fresh.map(t=>({t,sug:suggest(t),include:true}));
     renderCsvReview();
     openSheet('csvSheet');
   };
@@ -373,7 +447,8 @@ function renderCsvReview(){
   let h='';
   csvReview.forEach((row,i)=>{
     const t=row.t,s=row.sug;
-    const kindLabel={income:'Income',spend:'Spend'+(s.tag?` · ${s.tag}`:''),bill:'Bill'+(s.billMatch?` · ${s.billMatch}`:''),payment:'Debt payment'+(s.debtCard?' · card':' · LoC'),skip:'Skip (internal)'}[s.kind];
+    const spendLabel=(s.method==='credit'?'Credit spend':'Spend')+(s.tag?` · ${s.tag}`:'');
+    const kindLabel={income:'Income',spend:spendLabel,bill:'Bill'+(s.billMatch?` · ${s.billMatch}`:''),payment:'Debt payment'+(s.debtCard?' · card':' · LoC'),skip:'Skip (internal)'}[s.kind];
     h+=`<div class="csv-row ${row.include?'':'off'}" data-row="${i}">
       <button class="csv-tick" data-toggle="${i}">${row.include?'✓':'○'}</button>
       <div class="csv-main">
@@ -392,7 +467,7 @@ async function applyCsvImport(){
     if(!row.include)continue;
     const t=row.t,s=row.sug,a=Math.abs(t.amt);
     if(s.kind==='income')state.income.push({id:uid(),amt:a,desc:s.name||'Income',date:t.date,source:'csv'});
-    else if(s.kind==='spend')state.spend.push({id:uid(),amt:a,desc:s.name||'',tag:s.tag||'',method:'debit',date:t.date,source:'csv'});
+    else if(s.kind==='spend')state.spend.push({id:uid(),amt:a,desc:s.name||'',tag:s.tag||'',method:s.method==='credit'?'credit':'debit',date:t.date,source:s.method==='credit'?'csv-card':'csv'});
     else if(s.kind==='bill'){
       // Prefer the id resolved by the data-driven matcher; fall back to a
       // name-regex only if a suggestion carried just a name (e.g. hand-edited).
