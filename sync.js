@@ -25,7 +25,7 @@ function viewData(){
   <button class="btn-ghost" id="resetCsvBtn" style="margin-top:8px;border-color:var(--gold);color:var(--gold)">♻ Reset &amp; rebuild from .csv</button>
   <input type="file" id="resetCsvInput" accept=".csv,text/csv" style="display:none">
   <button class="btn-ghost" id="reconBtn" style="margin-top:14px">Reconcile against BMO now</button>
-  <button class="btn-ghost" id="setStartBtn" style="margin-top:10px">Set my actual bank balance now</button>
+  <button class="btn-ghost" id="setStartBtn" style="margin-top:10px">Reanchor to my real balance now</button>
   <button class="btn-ghost" id="clearTxBtn" style="margin-top:18px">Clear transactions (keep bills)</button>
   <button class="btn-ghost" id="wipeBtn" style="margin-top:10px;color:var(--rose);border-color:#3a2420">Erase everything (bills too)</button>
   ${paydayCalendarHTML()}
@@ -54,23 +54,46 @@ function openRecon(){
 }
 document.getElementById('rcCheck').onclick=()=>{
   const actualBank=numv(document.getElementById('rcBank').value);
+  const cardRaw=document.getElementById('rcCard').value.trim();
   const expectBank=bankBalance();
   const gap=Math.round((actualBank-expectBank)*100)/100;
   const res=document.getElementById('rcResult');res.style.display='block';
-  let cls=Math.abs(gap)<1?'ok':(gap<0?'over':'under');
   let msg;
-  if(Math.abs(gap)<1)msg=`<span class="big ok">Matched</span>Your records line up with the bank. Nice.`;
+  if(Math.abs(gap)<1)msg=`<span class="big ok">Matched</span>Your chequing records line up with the bank. Nice.`;
   else if(gap<0)msg=`<span class="big over">${money(gap)}</span>Bank is lower than expected — likely unlogged spending of ${money(-gap)}. Find the leak, or log it below.`;
   else msg=`<span class="big under">+${money(gap)}</span>Bank is higher than expected — maybe missed income or an over-counted expense.`;
+  // Card side (was collected by this form but never actually checked before —
+  // finishing that: the card balance is just a plain user-set number, so
+  // fixing it is a direct set, no back-solve involved).
+  let hasCard=false,cardGap=0;
+  const card=state.debts.find(d=>d.isCard);
+  if(cardRaw!==''&&card){
+    hasCard=true;
+    cardGap=Math.round((numv(cardRaw)-card.balance)*100)/100;
+    if(Math.abs(cardGap)<1)msg+=`<div style="margin-top:10px">Card matches your tracked balance.</div>`;
+    else msg+=`<div style="margin-top:10px">Card: tracked ${money(card.balance)}, you entered ${money(numv(cardRaw))} — off by ${money(Math.abs(cardGap))}.</div>`;
+  }
   res.innerHTML=msg;
-  document.getElementById('rcAccept').style.display=Math.abs(gap)<1?'none':'block';
+  const needsAccept=Math.abs(gap)>=1||(hasCard&&Math.abs(cardGap)>=1);
+  document.getElementById('rcAccept').style.display=needsAccept?'block':'none';
   document.getElementById('rcAccept').dataset.gap=gap;
+  document.getElementById('rcAccept').dataset.cardGap=hasCard?cardGap:'';
+  // Nothing to accept — everything already matches, so this check-in itself
+  // counts as a reconcile (clears the activity log going forward).
+  if(!needsAccept){state.settings.lastReconcile=new Date().toISOString();save();}
 };
 document.getElementById('rcAccept').onclick=async()=>{
   const gap=numv(document.getElementById('rcAccept').dataset.gap);
-  // log the gap as an adjustment so bank matches reality
-  if(gap<0)state.spend.push({id:uid(),amt:Math.round(-gap*100)/100,desc:'Unaccounted (reconcile)',tag:'untagged',method:'debit',date:todayISO(),source:'reconcile'});
-  else state.income.push({id:uid(),amt:Math.round(gap*100)/100,desc:'Unaccounted (reconcile)',date:todayISO(),source:'reconcile'});
+  if(Math.abs(gap)>=1){
+    // log the gap as an adjustment so bank matches reality
+    if(gap<0)state.spend.push({id:uid(),amt:Math.round(-gap*100)/100,desc:'Unaccounted (reconcile)',tag:'untagged',method:'debit',date:todayISO(),source:'reconcile'});
+    else state.income.push({id:uid(),amt:Math.round(gap*100)/100,desc:'Unaccounted (reconcile)',date:todayISO(),source:'reconcile'});
+  }
+  const cgRaw=document.getElementById('rcAccept').dataset.cardGap;
+  if(cgRaw!==''){
+    const card=state.debts.find(d=>d.isCard);
+    if(card)card.balance=Math.round(numv(document.getElementById('rcCard').value)*100)/100;
+  }
   state.settings.lastReconcile=new Date().toISOString();
   closeSheets();await save();toast('Reconciled — balance matched to bank');
 };
@@ -233,6 +256,37 @@ function cardSuggest(t){
   if(billHit)return{kind:'spend',tag:autoTag(d),method:'credit',name:billHit.name};
   return{kind:'spend',tag:autoTag(d),method:'credit',name:csvMerchant(d)};
 }
+// Raw earliest date in the CSV file itself, captured BEFORE dedup filtering —
+// this is what the post-import anchor prompt must use. Using the post-dedup
+// `fresh` set instead (the old bug) silently reports a too-recent "earliest"
+// whenever most of the statement overlaps stuff already logged, which then
+// quietly discards the true anchor date.
+let csvRawEarliest=null;
+
+// Windowed duplicate check against your own MANUAL entries (never against csv-
+// sourced ones — a CSV can't duplicate itself). Hierarchy per BUILD-SPEC intent:
+// date proximity first (bank posting drifts from when you tapped it — debit
+// drifts ~1-2 days over a weekend, card posting drifts up to ~5 days), THEN
+// amount within a few cents (covers a varies-bill estimate vs actual). This
+// does NOT block the import — the CSV always wins — it just flags the row so
+// you can go delete the old manual entry if it really is the same transaction.
+function nearbyManualMatch(t,isCardRow){
+  const win=isCardRow?5:2;
+  const amt=Math.abs(t.amt);
+  const pools=[
+    ...state.spend.filter(x=>x.source==='manual'&&!x.matched),
+    ...state.applied.filter(x=>!x.noDeduct),
+    ...state.payments
+  ];
+  let best=null,bestDays=Infinity;
+  for(const x of pools){
+    const days=Math.abs((new Date(t.date)-new Date(x.date))/86400000);
+    if(days>win)continue;
+    if(Math.abs(Math.abs(x.amt)-amt)>0.05)continue;
+    if(days<bestDays){bestDays=days;best={date:x.date,amt:x.amt};}
+  }
+  return best;
+}
 function existingFingerprints(){
   // build a set of date|amt|source-ish keys already in state to skip re-imports
   const fps=new Set();
@@ -354,6 +408,7 @@ function resetAndRebuildFromCsv(file){
   r.onload=async()=>{
     const rows=parseBMOcsv(r.result);
     if(!rows.length){toast('No transactions found in that file');return;}
+    csvRawEarliest=rows.map(r=>r.date).sort()[0];
     const n=state.income.length+state.spend.length+state.applied.length+state.payments.length;
     if(!confirm(
       'Reset & rebuild from this statement.\n\n'+
@@ -403,6 +458,9 @@ function startCsvImport(file){
     const rows=isCard?parseCardCsv(r.result):parseBMOcsv(r.result);
     const suggest=isCard?cardSuggest:csvSuggest;
     if(!rows.length){toast('No transactions found in that file');return;}
+    // Raw earliest date in THIS file, before any dedup filtering — see comment
+    // on csvRawEarliest above.
+    csvRawEarliest=rows.map(r=>r.date).sort()[0];
     // dedupe: skip rows already represented. Use a multiset so genuine same-day
     // repeats (two identical coffees) are kept — only skip as many as already exist.
     // RECONCILIATION (BUILD-SPEC-v2 item 9): when a CSV row is consumed by a
@@ -430,6 +488,12 @@ function startCsvImport(file){
         if(manualByKey[k]&&manualByKey[k].length){manualByKey[k].shift().matched=true;confirmed++;}
         continue; // already imported/logged, skip one
       }
+      // Not an exact dedup match — check for a near-match (date window + close
+      // amount) against your manual entries, and flag it rather than silently
+      // importing. The CSV row still wins/imports either way; this just tells
+      // you there may be a stale manual entry to go delete.
+      const near=nearbyManualMatch(t,isCard);
+      if(near)t.possibleDup=near;
       fresh.push(t);
     }
     if(confirmed)dbSet('state',state); // metadata-only mark; no balance change
@@ -454,6 +518,7 @@ function renderCsvReview(){
       <div class="csv-main">
         <div class="csv-desc">${esc(csvMerchant(t.desc)||t.desc.slice(0,30))}</div>
         <div class="csv-sub">${t.date.slice(5).replace('-','/')} · <span class="csv-kind">${kindLabel}</span></div>
+        ${t.possibleDup?`<div class="csv-sub" style="color:var(--gold)">⚠ possible duplicate of a manual entry ${t.possibleDup.date.slice(5).replace('-','/')} for ${money(Math.abs(t.possibleDup.amt))} — this imports anyway; delete the old one if it's the same</div>`:''}
       </div>
       <div class="csv-amt ${t.amt>0?'in':''}">${t.amt>0?'+':'−'}${money(Math.abs(t.amt)).replace('$','$')}</div>
     </div>`;
@@ -505,11 +570,15 @@ async function applyCsvImport(){
   // truth (no back-solving that could silently hide a miscategorized row). We then
   // compute today from that anchor + the flow and, if you tell us your real balance
   // now, WARN when they don't match — that gap means a transaction is mis-tagged.
-  const earliest=importedDates.length?importedDates.slice().sort()[0]:todayISO();
+  // Use the RAW earliest date from the file itself, not the post-dedup
+  // `importedDates` set — see csvRawEarliest's comment. Using the dedup'd set
+  // silently reports a too-recent date whenever most of the statement overlaps
+  // stuff you'd already logged, which then corrupts the anchor.
+  const earliest=csvRawEarliest||(importedDates.length?importedDates.slice().sort()[0]:todayISO());
   setTimeout(async()=>{
     const ans=prompt(
       `Imported ${added} transaction${added!==1?'s':''}.\n\n`+
-      `Anchor it to reality. Your earliest imported transaction is ${earliest}.\n\n`+
+      `Anchor it to reality. The earliest transaction in the statement you uploaded is ${earliest}.\n\n`+
       `What was your ACTUAL chequing balance at the START of that day, `+
       `BEFORE that day's transactions (from BMO)? Everything runs forward from here.`,
       '');
@@ -520,6 +589,9 @@ async function applyCsvImport(){
     // Set the anchor DIRECTLY at the statement start — no back-solve.
     state.startBalance=Math.round(numv(ans)*100)/100;
     state.startDate=earliest;
+    // Importing a statement and anchoring to it IS a real reconcile — this is
+    // the "most effective" one (BUILD-SPEC intent): it clears the activity log.
+    state.settings.lastReconcile=new Date().toISOString();
     await save();
 
     // Now compute today from that anchor and offer a reality check.
@@ -550,6 +622,12 @@ async function applyCsvImport(){
           `yourself on the Spend tab.`;
         if(confirm(msg)){
           // Authoritative override: back-solve startBalance so today == realBank.
+          // NOTE: same limitation class as the old blind reanchor — this fudges
+          // startBalance to match TODAY without moving startDate or clearing
+          // older entries, so it can still leave Opening-balance drift on past
+          // periods. If Opening looks off after this, use Sync → "Reanchor to
+          // my real balance" afterward, which does this properly (clears
+          // stale entries instead of just fudging a number).
           let flow=0;
           for(const x of state.income)flow+=x.amt;
           for(const x of state.spend)if(x.method!=='credit')flow-=x.amt;

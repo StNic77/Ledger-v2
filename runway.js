@@ -168,7 +168,7 @@ function runwayBlocks(n){
 
     // 3) FENCES (set-asides) — subtract on forecast blocks; context-only on current
     for(const f of(state.setAsides||[])){
-      lines.push({label:f.name,amount:isContextOnly?0:-(f.amount||0),kind:'fence',source:'auto',context:isContextOnly});
+      lines.push({label:f.name,amount:isContextOnly?0:-(f.amount||0),fullAmt:f.amount||0,kind:'fence',source:'auto',context:isContextOnly});
     }
 
     // 3.5) DEBT planned payments (Phase 5) — muted per-period line. On the
@@ -253,29 +253,30 @@ function viewRunway(){
         }
       }else if(ln.kind==='pay'){
         if(ln.context){
-          // Current block: pay already inside the balance — shown greyed for context.
-          h+=`<div class="rw-line context"><span class="rw-k">${esc(ln.label)} <span class="rw-cov">in balance</span></span><span class="rw-v">—</span></div>`;
+          // Current block: pay already inside the balance — show the real
+          // amount, just muted, so it's still readable at a glance.
+          h+=`<div class="rw-line context"><span class="rw-k">${esc(ln.label)} <span class="rw-cov">in balance</span></span><span class="rw-v">+${money0(ln.dispAmt||0)}</span></div>`;
         }else{
           const tag=ln.est?' <em class="rw-est">est. · tap to set</em>':' <em class="rw-info">✎</em>';
           h+=`<div class="rw-line rw-editpay" data-rwpay="${blk.key}"><span class="rw-k">${esc(ln.label)}${tag}</span><span class="rw-v pos">+${money0(ln.amount)}</span></div>`;
         }
       }else if(ln.kind==='bill'){
         if(ln.covered){
-          h+=`<div class="rw-line bill covered"><span class="rw-k">${esc(ln.label)} <em class="rw-due">${ln.due}</em> <span class="rw-cov">covered by set-aside</span></span><span class="rw-v">—</span></div>`;
+          h+=`<div class="rw-line bill covered"><span class="rw-k">${esc(ln.label)} <em class="rw-due">${ln.due}</em> <span class="rw-cov">covered by set-aside</span></span><span class="rw-v">−${money0(ln.fullAmt)}</span></div>`;
         }else if(ln.context){
-          h+=`<div class="rw-line bill context"><span class="rw-k">${esc(ln.label)} <em class="rw-due">${ln.due}</em> <span class="rw-cov">in balance</span></span><span class="rw-v">—</span></div>`;
+          h+=`<div class="rw-line bill context"><span class="rw-k">${esc(ln.label)} <em class="rw-due">${ln.due}</em> <span class="rw-cov">in balance</span></span><span class="rw-v">−${money0(ln.fullAmt)}</span></div>`;
         }else{
           h+=`<div class="rw-line bill pending"><span class="rw-k">− ${esc(ln.label)} <em class="rw-due">${ln.due}</em></span><span class="rw-v">−${money0(ln.fullAmt)}</span></div>`;
         }
       }else if(ln.kind==='fence'){
         if(ln.context){
-          h+=`<div class="rw-line fence context"><span class="rw-k">⊟ ${esc(ln.label)} <span class="rw-cov">in balance</span></span><span class="rw-v">—</span></div>`;
+          h+=`<div class="rw-line fence context"><span class="rw-k">⊟ ${esc(ln.label)} <span class="rw-cov">in balance</span></span><span class="rw-v">−${money0(ln.fullAmt)}</span></div>`;
         }else{
           h+=`<div class="rw-line fence"><span class="rw-k">⊟ ${esc(ln.label)}</span><span class="rw-v">−${money0(-ln.amount)}</span></div>`;
         }
       }else if(ln.kind==='debt'){
         if(ln.context){
-          h+=`<div class="rw-line debt context"><span class="rw-k">◧ ${esc(ln.label)} <span class="rw-cov">in balance</span></span><span class="rw-v">—</span></div>`;
+          h+=`<div class="rw-line debt context"><span class="rw-k">◧ ${esc(ln.label)} <span class="rw-cov">in balance</span></span><span class="rw-v">−${money0(ln.fullAmt)}</span></div>`;
         }else{
           h+=`<div class="rw-line debt"><span class="rw-k">◧ ${esc(ln.label)}${ln.isFinalPayment?' <span class="rw-cov">final payment</span>':''}</span><span class="rw-v">−${money0(ln.fullAmt)}</span></div>`;
         }
@@ -625,26 +626,30 @@ function dupeTrace(){
   }
   return h;
 }
-document.getElementById('balSetOrigin').onclick=async()=>{
-  // TRUE ORIGIN ANCHOR — the antidote to a drifted/back-solved startBalance.
-  // Unlike balReanchor (which back-solves startBalance from current flows and
-  // keeps the old startDate), this plants a known-true balance at a known date
-  // DIRECTLY — no reconstruction behind it — and drops every entry before that
-  // date, so nothing pre-origin can keep pulling the number around. This is the
-  // "a number is either entered by the user or anchored to a real balance they
-  // confirm" rule applied at its strongest: the origin is a raw user fact.
+/* ---------- Shared, safe reanchor (THE single entry point for both buttons) ----------
+   ROOT-CAUSE FIX: bankBalance() sums your ENTIRE history unconditionally —
+   startDate is never used to bound that math. The old balReanchor back-solved
+   startBalance to match reality TODAY but left the old startDate untouched,
+   which made startBalance a number only valid as-of today while
+   bankBalanceAsOf() (Opening, on the Period tab) kept combining it with
+   history back at the old startDate — silently wrong Opening balances after
+   every "quick" reanchor. The fix: reanchoring ALWAYS plants a real balance at
+   a real date AND clears every entry before that date, so nothing stale is
+   left around to be misread against a fudged number. No more back-solving —
+   ever — for either button. This function is what both buttons below call. */
+async function reanchorOrigin(dateHint){
   const dateAns=prompt(
-    'New origin DATE (YYYY-MM-DD).\n\n'+
-    'Enter your real BMO balance AS OF THE START of this day (before that day\u2019s '+
-    'transactions). Everything before this date will be cleared.',
-    state.startDate||todayISO());
+    'Reanchor date (YYYY-MM-DD).\n\n'+
+    'Enter your real BMO chequing balance AS OF THE START of this day (before '+
+    'that day\u2019s transactions). Everything dated before this gets cleared, so '+
+    'nothing stale can pull the number around afterward.',
+    dateHint||todayISO());
   if(dateAns===null||!/^\d{4}-\d{2}-\d{2}$/.test(dateAns.trim())){toast('Cancelled \u2014 need a YYYY-MM-DD date');return;}
   const originDate=dateAns.trim();
   const balAns=prompt(`Real chequing balance at the START of ${originDate} (from BMO)?`,'');
   if(balAns===null||balAns.trim()===''){toast('Cancelled');return;}
   const originBal=Math.round(numv(balAns)*100)/100;
 
-  // Count what would be dropped so the confirm is honest about the deletion.
   const before=x=>x.date<originDate;
   const dropInc=state.income.filter(before).length;
   const dropSpend=state.spend.filter(before).length;
@@ -653,8 +658,8 @@ document.getElementById('balSetOrigin').onclick=async()=>{
   const totalDrop=dropInc+dropSpend+dropApplied+dropPay;
 
   if(!confirm(
-    `Set origin: ${money(originBal)} on ${originDate}.\n\n`+
-    `This will DELETE ${totalDrop} entr${totalDrop===1?'y':'ies'} dated before ${originDate}:\n`+
+    `Reanchor: ${money(originBal)} on ${originDate}.\n\n`+
+    `This clears ${totalDrop} entr${totalDrop===1?'y':'ies'} dated before ${originDate}:\n`+
     `  • ${dropInc} income\n  • ${dropSpend} spend\n  • ${dropApplied} bills/transfers\n  • ${dropPay} debt payments\n\n`+
     `The balance is set directly to your number \u2014 no back-solving. Continue?`
   )){toast('Cancelled');return;}
@@ -665,24 +670,16 @@ document.getElementById('balSetOrigin').onclick=async()=>{
   state.payments=state.payments.filter(x=>!before(x));
   state.startBalance=originBal;
   state.startDate=originDate;
+  // A real, confirmed anchor against your actual bank balance — this counts as
+  // a reconcile (clears the activity log going forward).
+  state.settings.lastReconcile=new Date().toISOString();
   closeSheets();await save();
-  toast(`Origin set \u2014 ${money(originBal)} on ${originDate}`);
-};
-document.getElementById('balReanchor').onclick=()=>{
-  const ans=prompt('What is your ACTUAL chequing balance right now (from BMO)?\n\nI\'ll set everything so the app matches it exactly — this fixes a wrong opening.',String(bankBalance()));
-  if(ans!==null&&ans.trim()!==''){
-    const realBank=numv(ans);
-    let flow=0;
-    for(const x of state.income)flow+=x.amt;
-    for(const x of state.spend)if(x.method!=='credit')flow-=x.amt;
-    for(const x of state.applied)flow-=x.amt;
-    for(const x of state.payments)flow-=x.amt;
-    flow=Math.round(flow*100)/100;
-    state.startBalance=Math.round((realBank-flow)*100)/100;
-    state.startDate=state.startDate||todayISO();
-    closeSheets();save();toast('Re-anchored to '+money(realBank));
-  }
-};
+  toast(`Reanchored \u2014 ${money(originBal)} on ${originDate}`);
+}
+// "Set a new origin": defaults to your existing origin date (adjusting a past anchor).
+document.getElementById('balSetOrigin').onclick=()=>reanchorOrigin(state.startDate||todayISO());
+// "Re-anchor to my real balance": defaults to today (a fresh start-from-now).
+document.getElementById('balReanchor').onclick=()=>reanchorOrigin(todayISO());
 document.getElementById('balInfoBody').addEventListener('click',async e=>{
   const del=e.target.closest('[data-del-income]');
   if(!del)return;

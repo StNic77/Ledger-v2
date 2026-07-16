@@ -20,6 +20,7 @@
       <div class="plabel" id="pLabel">—</div>
       <button id="nextP" aria-label="Next month">›</button>
     </div>
+    <button id="activityBtn" aria-label="Activity log" style="background:none;border:none;color:inherit;font-size:18px;padding:4px 8px;cursor:pointer">↺</button>
   </header>
 
   <div class="hero">
@@ -292,6 +293,13 @@
   <div id="detectBody" style="max-height:50vh;overflow-y:auto;margin-bottom:14px"></div>
   <button class="btn-primary" id="detectApply">Add accepted bills</button>
   <button class="btn-ghost" id="detectCancel">Cancel</button>
+</div>
+
+<!-- Activity log (undo) sheet -->
+<div class="sheet" id="activityLogSheet">
+  <div class="grip"></div>
+  <h2>Activity</h2>
+  <div id="activityLogBody" style="max-height:64vh;overflow-y:auto"></div>
 </div>
 
 <!-- First-run starting balance sheet -->

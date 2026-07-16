@@ -51,6 +51,34 @@ document.getElementById('prevP').onclick=()=>{shiftPeriod(-1);render()};
 document.getElementById('nextP').onclick=()=>{shiftPeriod(1);render()};
 document.getElementById('heroEyebrow').onclick=openIncome;
 
+/* ---------- Activity log (undo panel) ----------
+   Available from anywhere via the header button — a pooled, reversible record
+   of in-app payments/bill-confirms/fence-ticks since your last reconcile. */
+document.getElementById('activityBtn').onclick=()=>{
+  document.getElementById('activityLogBody').innerHTML=viewActivityLog();
+  openSheet('activityLogSheet');
+};
+document.getElementById('activityLogBody').addEventListener('click',async e=>{
+  const b=e.target.closest('[data-undo-activity]');
+  if(!b)return;
+  const[kind,id]=b.dataset.undoActivity.split(':');
+  if(kind==='payment'){
+    const p=state.payments.find(x=>x.id===id);if(!p)return;
+    const d=state.debts.find(x=>x.id===p.debtId);
+    if(!confirm(`Reverse this ${money(p.amt)} payment${d?' to '+d.name:''}? Adds it back to the balance.`))return;
+    if(d)d.balance=Math.round((d.balance+p.amt)*100)/100;
+    state.payments=state.payments.filter(x=>x.id!==id);
+  }else{
+    const a=state.applied.find(x=>x.id===id);if(!a)return;
+    const movesBalance=!a.fenceId&&!a.noDeduct&&a.amt>0;
+    if(!confirm(`Reverse "${a.name}"?${movesBalance?' Adds '+money(a.amt)+' back to the balance.':''}`))return;
+    state.applied=state.applied.filter(x=>x.id!==id);
+  }
+  await save();
+  document.getElementById('activityLogBody').innerHTML=viewActivityLog();
+  toast('Reversed');
+});
+
 document.getElementById('fab').onclick=()=>{
   if(tab==='runway')openBill();
   else if(tab==='debt')openDebt();
@@ -100,29 +128,20 @@ document.getElementById('scroll').addEventListener('click',async e=>{
   if(t.id==='periodAddIncome'){openIncome();return}
   if(dt.delSpend){const sp=state.spend.find(x=>x.id===dt.delSpend);if(sp&&sp.method==='credit'){const card=state.debts.find(d=>d.isCard);if(card)card.balance=Math.round((card.balance-sp.amt)*100)/100;}state.spend=state.spend.filter(x=>x.id!==dt.delSpend);await save();toast('Removed');return}
   if(dt.delApplied){state.applied=state.applied.filter(x=>x.id!==dt.delApplied);await save();toast('Removed');return}
-  if(dt.delPayment){const p=state.payments.find(x=>x.id===dt.delPayment);if(p){const d=state.debts.find(dd=>dd.id===p.debtId);if(d)d.balance=Math.round((d.balance+p.amt)*100)/100}state.payments=state.payments.filter(x=>x.id!==dt.delPayment);await save();toast('Removed');return}
+  if(dt.delPayment){
+    const p=state.payments.find(x=>x.id===dt.delPayment);if(!p)return;
+    const d=state.debts.find(dd=>dd.id===p.debtId);
+    if(!confirm(`Reverse this ${money(p.amt)} payment${d?' to '+d.name:''}? Adds it back to the balance.`))return;
+    if(d)d.balance=Math.round((d.balance+p.amt)*100)/100;
+    state.payments=state.payments.filter(x=>x.id!==dt.delPayment);await save();toast('Removed');return
+  }
   if(t.id==='exportBtn')exportData();
   else if(t.id==='importBtn')document.getElementById('importInput').click();
   else if(t.id==='csvBtn')document.getElementById('csvInput').click();
   else if(t.id==='detectBtn')document.getElementById('detectInput').click();
   else if(t.id==='resetCsvBtn')document.getElementById('resetCsvInput').click();
   else if(t.id==='reconBtn')openRecon();
-  else if(t.id==='setStartBtn'){
-    const ans=prompt('What is your ACTUAL bank balance right now?\n\nI\'ll adjust everything so the app matches it exactly.', String(bankBalance()));
-    if(ans!==null&&ans.trim()!==''){
-      const realBank=numv(ans);
-      // back-solve startBalance so bankBalance() === realBank
-      let flow=0;
-      for(const x of state.income)flow+=x.amt;
-      for(const x of state.spend)if(x.method!=='credit')flow-=x.amt;
-      for(const x of state.applied)flow-=x.amt;
-      for(const x of state.payments)flow-=x.amt;
-      flow=Math.round(flow*100)/100;
-      state.startBalance=Math.round((realBank-flow)*100)/100;
-      state.startDate=state.startDate||todayISO();
-      await save();toast('Balance set to '+money(realBank));
-    }
-  }
+  else if(t.id==='setStartBtn'){await reanchorOrigin(todayISO());}
   else if(t.id==='wipeBtn'){if(confirm('Erase ALL data including bills? Cannot be undone.')){state=BLANK();state.settings.lastModified=new Date().toISOString();await dbSet('state',state);render();toast('Erased — set up your bills on the Month tab')}}
   else if(t.id==='clearTxBtn'){if(confirm('Clear transactions but keep your bills & debts?')){state.income=[];state.spend=[];state.applied=[];state.payments=[];state.startBalance=null;state.startDate=null;await save();toast('Transactions cleared — bills kept')}}
 });

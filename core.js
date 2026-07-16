@@ -31,7 +31,7 @@ const DB='ledgerDB',STORE='kv';
 // Sync tab reflects the actual logic you're running — not sw.js's cache version, which
 // can drift. If the stamp on screen doesn't match what you just deployed, something in
 // the split (core.js through app.js) is stale.
-const APP_BUILD='52-cardcsv';
+const APP_BUILD='53-undo-reanchor';
 let db;
 const BLANK=()=>({startBalance:null,startDate:null,income:[],spend:[],bills:[],applied:[],debts:[],payments:[],setAsides:[],runway:{forecastLines:[],payOverrides:[],defOverrides:[]},paySchedule:{type:'semimonthly-last-banking-day'},holidays:[],paydays:[],settings:{investReturn:6,lastReconcile:null,lastModified:null}});
 let state=BLANK();
@@ -259,4 +259,54 @@ scrim.onclick=closeSheets;
 
 document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{tab=b.dataset.tab;document.querySelectorAll('.tabs button').forEach(x=>x.classList.remove('on'));b.classList.add('on');render()});
 let tT;function toast(m){const t=document.getElementById('toast');t.textContent=m;t.classList.add('show');clearTimeout(tT);tT=setTimeout(()=>t.classList.remove('show'),1900)}
+
+/* ---------- Activity log (undo panel) ----------
+   Pools every manual, in-app action you might want to reverse: debt payments,
+   bill confirms (pay-now / already-paid / skip), and set-aside fence
+   ticks/skips. Deliberately excludes anything CSV-imported (source 'csv' /
+   'csv-card') — those are anchored to your real bank statement and aren't
+   second-guessed here.
+
+   Scoped to "since your last reconcile": a real reconcile (CSV import, or an
+   accepted quick check-in) means everything before it is settled against the
+   real statement — no longer provisional, so it drops off this list. Uses the
+   entry's own date field as the cutoff test, since entries don't carry a
+   separate logged-at timestamp; good enough for "did this happen before or
+   after I last reconciled." */
+function activityCutoffISO(){
+  return (state.settings.lastReconcile||'').slice(0,10)||'0000-00-00';
+}
+function activityEntries(){
+  const cutoff=activityCutoffISO();
+  const out=[];
+  for(const p of state.payments){
+    if(p.date<cutoff)continue;
+    const d=state.debts.find(x=>x.id===p.debtId);
+    out.push({kind:'payment',id:p.id,date:p.date,amt:p.amt,label:(d?d.name:'Debt')+' — payment',movesBalance:true});
+  }
+  for(const a of state.applied){
+    if(a.date<cutoff)continue;
+    if(a.fenceId){
+      out.push({kind:'fence',id:a.id,date:a.date,amt:a.amt,label:(a.name||'Set-aside')+(a.amt?' — transfer':' — skipped'),movesBalance:false});
+    }else{
+      const already=!!a.noDeduct,skipped=!a.noDeduct&&a.amt===0;
+      const tag=already?' — already paid':(skipped?' — skipped':' — pay now');
+      out.push({kind:'applied',id:a.id,date:a.date,amt:a.amt,label:(a.name||'Bill')+tag,movesBalance:!already&&a.amt>0});
+    }
+  }
+  return out.sort((x,y)=>y.date.localeCompare(x.date)||y.id.localeCompare(x.id));
+}
+function viewActivityLog(){
+  const items=activityEntries();
+  if(!items.length)return `<div class="empty"><span>◇</span>Nothing to show since your last reconcile.</div>`;
+  let h=`<div class="hint" style="padding:0 0 10px;line-height:1.5">In-app actions since your last reconcile. Reversing one undoes its effect on your balance where it applies. This list clears automatically the next time you reconcile against a real statement.</div>`;
+  for(const x of items){
+    const dot=x.kind==='payment'?'var(--gold)':x.kind==='fence'?'var(--mint)':'var(--violet)';
+    h+=`<div class="tx"><div class="dot" style="background:${dot}"></div>
+      <div class="meta"><div class="t1">${esc(x.label)}</div><div class="t2">${x.date.slice(5).replace('-','/')}</div></div>
+      <div class="amt">${x.amt?money(x.amt):'—'}</div>
+      <button class="x" data-undo-activity="${x.kind}:${x.id}">↺</button></div>`;
+  }
+  return h;
+}
 
